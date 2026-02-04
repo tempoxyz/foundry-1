@@ -91,11 +91,17 @@ sol! {
 #[derive(Clone, Debug)]
 pub struct Executor {
     /// The underlying `revm::Database` that contains the EVM storage.
+    ///
+    /// Wrapped in `Arc` for efficient cloning in parallel fuzzing scenarios.
+    /// When cloned, the `Backend` is shared until a mutation is needed, at which
+    /// point `Arc::make_mut` triggers a deep clone only for the mutating executor.
+    /// This reduces memory usage from O(N * backend_size) to O(backend_size) for
+    /// N parallel fuzz workers that don't need to mutate state.
     // Note: We do not store an EVM here, since we are really
     // only interested in the database. REVM's `EVM` is a thin
     // wrapper around spawning a new EVM on every call anyway,
     // so the performance difference should be negligible.
-    backend: Backend,
+    backend: Arc<Backend>,
     /// The EVM environment.
     env: Env,
     /// The Revm inspector stack.
@@ -135,7 +141,7 @@ impl Executor {
             },
         );
 
-        Self { backend, env, inspector, gas_limit, legacy_assertions }
+        Self { backend: Arc::new(backend), env, inspector, gas_limit, legacy_assertions }
     }
 
     fn clone_with_backend(&self, backend: Backend) -> Self {
@@ -149,13 +155,20 @@ impl Executor {
     }
 
     /// Returns a reference to the EVM backend.
+    #[inline]
     pub fn backend(&self) -> &Backend {
         &self.backend
     }
 
     /// Returns a mutable reference to the EVM backend.
+    ///
+    /// Uses `Arc::make_mut` for copy-on-write semantics: if this executor was cloned
+    /// and shares its backend with other executors, calling this method will trigger
+    /// a deep clone of the backend for this executor only, leaving the shared copy
+    /// unchanged for other clones.
+    #[inline]
     pub fn backend_mut(&mut self) -> &mut Backend {
-        &mut self.backend
+        Arc::make_mut(&mut self.backend)
     }
 
     /// Returns a reference to the EVM environment.
